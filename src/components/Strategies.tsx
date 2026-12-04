@@ -22,6 +22,12 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { fetchWithAuth } from "../utils/apiClient";
+import {
+  formatQuantity,
+  isCryptoSymbol,
+  parseDecimalInput,
+  sanitizeDecimalInput,
+} from "../utils/assets";
 import { useAuth } from "../context/AuthContext";
 
 interface Portfolio {
@@ -111,6 +117,9 @@ export default function Strategies() {
   const [buyQuantity, setBuyQuantity] = useState<string>("");
   const [buyPrice, setBuyPrice] = useState<string>("");
   const [buyAmount, setBuyAmount] = useState<string>("");
+  const [buyInputMode, setBuyInputMode] = useState<"QTY_PRICE" | "AMOUNT_QTY">(
+    "QTY_PRICE",
+  );
   const [submittingBuy, setSubmittingBuy] = useState(false);
 
   // Manage Reserve Modal
@@ -561,6 +570,8 @@ export default function Strategies() {
 
   const openBuyModalForAsset = (assetId: string) => {
     setBuyAssetId(assetId);
+    const assetDef = assetsList.find((a) => a.id === assetId);
+    setBuyInputMode(isCryptoSymbol(assetDef?.symbol) ? "AMOUNT_QTY" : "QTY_PRICE");
     const pos = assetPositions[assetId];
     if (pos && pos.savedCash > 0) {
       setBuyAmount(pos.savedCash.toFixed(2));
@@ -578,19 +589,21 @@ export default function Strategies() {
   };
 
   const handlePriceChangeForBuy = (newPriceStr: string) => {
-    setBuyPrice(newPriceStr);
-    const p = parseFloat(newPriceStr);
-    const a = parseFloat(buyAmount);
+    const sanitized = sanitizeDecimalInput(newPriceStr);
+    setBuyPrice(sanitized);
+    const p = parseDecimalInput(sanitized);
+    const a = parseDecimalInput(buyAmount);
     if (!isNaN(p) && p > 0 && !isNaN(a) && a > 0) {
-      setBuyQuantity((a / p).toFixed(6));
+      setBuyQuantity(formatQuantity(a / p));
     }
   };
 
   const handleQuantityChangeForBuy = (newQtyStr: string) => {
-    setBuyQuantity(newQtyStr);
-    const q = parseFloat(newQtyStr);
-    const p = parseFloat(buyPrice);
-    if (!isNaN(q) && q > 0 && !isNaN(p) && p > 0) {
+    const sanitized = sanitizeDecimalInput(newQtyStr);
+    setBuyQuantity(sanitized);
+    const q = parseDecimalInput(sanitized);
+    const p = parseDecimalInput(buyPrice);
+    if (buyInputMode === "QTY_PRICE" && !isNaN(q) && q > 0 && !isNaN(p) && p > 0) {
       setBuyAmount((q * p).toFixed(2));
     }
   };
@@ -599,11 +612,33 @@ export default function Strategies() {
     e.preventDefault();
     if (!selectedPortfolioId || !buyAssetId) return;
 
-    const qty = parseFloat(buyQuantity);
-    const price = parseFloat(buyPrice);
-    if (isNaN(qty) || qty <= 0 || isNaN(price) || price <= 0) {
-      showToastMsg("Ingresa una cantidad y precio unitario válidos.", "error");
-      return;
+    const qty = parseDecimalInput(buyQuantity);
+    const price = parseDecimalInput(buyPrice);
+    const amt = parseDecimalInput(buyAmount);
+
+    let finalQty = 0;
+    let finalPrice = 0;
+    let finalAmount = 0;
+
+    if (buyInputMode === "AMOUNT_QTY") {
+      if (isNaN(qty) || qty <= 0 || isNaN(amt) || amt <= 0) {
+        showToastMsg(
+          "Ingresa el monto gastado y la cantidad de posesión válidos.",
+          "error",
+        );
+        return;
+      }
+      finalQty = Number(qty.toFixed(8));
+      finalAmount = Number(amt.toFixed(2));
+      finalPrice = Number((amt / qty).toFixed(8));
+    } else {
+      if (isNaN(qty) || qty <= 0 || isNaN(price) || price <= 0) {
+        showToastMsg("Ingresa una cantidad y precio unitario válidos.", "error");
+        return;
+      }
+      finalQty = Number(qty.toFixed(8));
+      finalPrice = Number(price.toFixed(8));
+      finalAmount = Number((qty * price).toFixed(2));
     }
 
     setSubmittingBuy(true);
@@ -616,9 +651,9 @@ export default function Strategies() {
           body: JSON.stringify({
             type: "BUY",
             asset_id: buyAssetId,
-            quantity: qty,
-            price: price,
-            amount: qty * price,
+            quantity: finalQty,
+            price: finalPrice,
+            amount: finalAmount,
             date: new Date().toISOString(),
             notes: "Nómina ejecutada desde Estrategias",
           }),
@@ -1238,7 +1273,10 @@ export default function Strategies() {
                                 {formatCurrency(pos.totalCost)}
                               </p>
                               <p className="text-[11px] text-gray-500">
-                                {Number(pos.quantity).toFixed(4)} nominales
+                                {formatQuantity(Number(pos.quantity))}{" "}
+                                {isCryptoSymbol(item.symbol)
+                                  ? item.symbol
+                                  : "nominales"}
                               </p>
                             </div>
                           </td>
@@ -1496,60 +1534,138 @@ export default function Strategies() {
                 )}
               </div>
 
-              <div>
-                <label className="block text-xs uppercase tracking-wider text-gray-400 font-bold mb-1.5">
-                  Precio Unitario ($)
-                </label>
-                <input
-                  type="number"
-                  step="0.00000001"
-                  min="0.00000001"
-                  value={buyPrice}
-                  onChange={(e) => handlePriceChangeForBuy(e.target.value)}
-                  placeholder="Ej: 150.00"
-                  className="w-full bg-black border border-gray-800 text-white font-bold text-sm rounded-xl p-3 focus:outline-none focus:border-emerald-500 transition"
-                  required
-                />
+              <div className="flex items-center justify-between bg-gray-950 border border-gray-800 rounded-xl p-1 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setBuyInputMode("AMOUNT_QTY")}
+                  className={`flex-1 py-1.5 rounded-lg font-bold transition-colors ${
+                    buyInputMode === "AMOUNT_QTY"
+                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                      : "text-gray-400 hover:text-white"
+                  }`}
+                >
+                  Gasto + Posesión (Cripto)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBuyInputMode("QTY_PRICE")}
+                  className={`flex-1 py-1.5 rounded-lg font-bold transition-colors ${
+                    buyInputMode === "QTY_PRICE"
+                      ? "bg-white/10 text-white border border-gray-700"
+                      : "text-gray-400 hover:text-white"
+                  }`}
+                >
+                  Precio + Monto
+                </button>
               </div>
 
-              <div>
-                <label className="block text-xs uppercase tracking-wider text-gray-400 font-bold mb-1.5">
-                  Monto Total a Invertir ($)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  value={buyAmount}
-                  onChange={(e) => {
-                    setBuyAmount(e.target.value);
-                    const a = parseFloat(e.target.value);
-                    const p = parseFloat(buyPrice);
-                    if (!isNaN(a) && a > 0 && !isNaN(p) && p > 0) {
-                      setBuyQuantity((a / p).toFixed(6));
-                    }
-                  }}
-                  placeholder="0.00"
-                  className="w-full bg-black border border-gray-800 text-white font-bold text-sm rounded-xl p-3 focus:outline-none focus:border-emerald-500 transition"
-                  required
-                />
-              </div>
+              {buyInputMode === "AMOUNT_QTY" ? (
+                <>
+                  <div>
+                    <label className="block text-xs uppercase tracking-wider text-gray-400 font-bold mb-1.5">
+                      Lo que gastaste ($)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={buyAmount}
+                      onChange={(e) =>
+                        setBuyAmount(sanitizeDecimalInput(e.target.value))
+                      }
+                      placeholder="Ej: 45000"
+                      className="w-full bg-black border border-gray-800 text-white font-bold text-sm rounded-xl p-3 focus:outline-none focus:border-emerald-500 transition"
+                      required
+                    />
+                  </div>
 
-              <div>
-                <label className="block text-xs uppercase tracking-wider text-gray-400 font-bold mb-1.5">
-                  Cantidad (Nominales calculados)
-                </label>
-                <input
-                  type="number"
-                  step="0.00000001"
-                  min="0.00000001"
-                  value={buyQuantity}
-                  onChange={(e) => handleQuantityChangeForBuy(e.target.value)}
-                  placeholder="0.0000"
-                  className="w-full bg-gray-950 border border-gray-800 text-gray-300 font-medium text-sm rounded-xl p-3 focus:outline-none focus:border-emerald-500 transition"
-                  required
-                />
-              </div>
+                  <div>
+                    <label className="block text-xs uppercase tracking-wider text-gray-400 font-bold mb-1.5">
+                      Cantidad de posesión ({activeBuyAsset.symbol})
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={buyQuantity}
+                      onChange={(e) =>
+                        setBuyQuantity(sanitizeDecimalInput(e.target.value))
+                      }
+                      placeholder="Ej: 0.00049768"
+                      className="w-full bg-black border border-gray-800 text-white font-bold text-sm rounded-xl p-3 focus:outline-none focus:border-emerald-500 transition"
+                      required
+                    />
+                  </div>
+
+                  <div className="bg-gray-950 border border-gray-800 p-3 rounded-xl flex justify-between items-center text-xs">
+                    <span className="text-gray-400">
+                      Precio unitario implícito
+                    </span>
+                    <span className="text-white font-bold">
+                      {(() => {
+                        const a = parseDecimalInput(buyAmount);
+                        const q = parseDecimalInput(buyQuantity);
+                        return a > 0 && q > 0 ? formatCurrency(a / q) : "-";
+                      })()}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs uppercase tracking-wider text-gray-400 font-bold mb-1.5">
+                      Precio Unitario ($)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={buyPrice}
+                      onChange={(e) => handlePriceChangeForBuy(e.target.value)}
+                      placeholder="Ej: 150.00"
+                      className="w-full bg-black border border-gray-800 text-white font-bold text-sm rounded-xl p-3 focus:outline-none focus:border-emerald-500 transition"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs uppercase tracking-wider text-gray-400 font-bold mb-1.5">
+                      Monto Total a Invertir ($)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={buyAmount}
+                      onChange={(e) => {
+                        const sanitized = sanitizeDecimalInput(e.target.value);
+                        setBuyAmount(sanitized);
+                        const a = parseDecimalInput(sanitized);
+                        const p = parseDecimalInput(buyPrice);
+                        if (!isNaN(a) && a > 0 && !isNaN(p) && p > 0) {
+                          setBuyQuantity(formatQuantity(a / p));
+                        }
+                      }}
+                      placeholder="0.00"
+                      className="w-full bg-black border border-gray-800 text-white font-bold text-sm rounded-xl p-3 focus:outline-none focus:border-emerald-500 transition"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs uppercase tracking-wider text-gray-400 font-bold mb-1.5">
+                      Cantidad (Nominales calculados)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={buyQuantity}
+                      onChange={(e) =>
+                        handleQuantityChangeForBuy(e.target.value)
+                      }
+                      placeholder="0.0000"
+                      className="w-full bg-gray-950 border border-gray-800 text-gray-300 font-medium text-sm rounded-xl p-3 focus:outline-none focus:border-emerald-500 transition"
+                      required
+                    />
+                  </div>
+                </>
+              )}
 
               <div className="pt-2">
                 <button

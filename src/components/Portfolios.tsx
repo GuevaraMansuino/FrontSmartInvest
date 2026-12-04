@@ -19,6 +19,12 @@ import {
 } from "lucide-react";
 import { getApiUrl } from "../utils/api";
 import { fetchWithAuth } from "../utils/apiClient";
+import {
+  formatQuantity,
+  isCryptoSymbol,
+  parseDecimalInput,
+  sanitizeDecimalInput,
+} from "../utils/assets";
 import { useAuth } from "../context/AuthContext";
 
 interface Portfolio {
@@ -103,6 +109,9 @@ export default function Portfolios() {
   const [formPrice, setFormPrice] = useState("");
   const [formAmount, setFormAmount] = useState("");
   const [formType, setFormType] = useState<"BUY" | "DEPOSIT">("BUY");
+  const [buyInputMode, setBuyInputMode] = useState<"QTY_PRICE" | "AMOUNT_QTY">(
+    "QTY_PRICE",
+  );
 
   const [assetSearch, setAssetSearch] = useState("");
   const [assetDropdownOpen, setAssetDropdownOpen] = useState(false);
@@ -126,6 +135,8 @@ export default function Portfolios() {
     setFormAssetId(id);
     setAssetDropdownOpen(false);
     setAssetSearch("");
+    const selected = assetsList.find((a) => a.id === id);
+    setBuyInputMode(isCryptoSymbol(selected?.symbol) ? "AMOUNT_QTY" : "QTY_PRICE");
     const resCash = id ? assetSummaries[id]?.savedCash || 0 : 0;
     if (resCash > 0 && formType === "BUY") {
       setFormAmount(resCash.toFixed(2));
@@ -233,23 +244,45 @@ export default function Portfolios() {
       return;
     }
 
-    const qty = parseFloat(formQuantity || "0");
-    const price = parseFloat(formPrice || "0");
-    const overrideAmount = parseFloat(formAmount || "0");
+    const qty = parseDecimalInput(formQuantity || "0");
+    const price = parseDecimalInput(formPrice || "0");
+    const overrideAmount = parseDecimalInput(formAmount || "0");
 
-    if (
-      formType === "BUY" &&
-      (isNaN(qty) || qty <= 0 || isNaN(price) || price <= 0)
-    ) {
-      alert("Por favor ingresa una cantidad y precio válidos mayores a 0.");
-      return;
-    }
-    if (
-      formType === "DEPOSIT" &&
-      (isNaN(overrideAmount) || overrideAmount <= 0)
-    ) {
-      alert("Por favor ingresa un monto válido mayor a 0 para reservar.");
-      return;
+    let finalAmount = 0;
+    let finalQty: number | null = null;
+    let finalPrice: number | null = null;
+
+    if (formType === "BUY") {
+      if (buyInputMode === "AMOUNT_QTY") {
+        if (
+          isNaN(qty) ||
+          qty <= 0 ||
+          isNaN(overrideAmount) ||
+          overrideAmount <= 0
+        ) {
+          alert(
+            "Por favor ingresa el monto gastado y la cantidad de posesión válidos mayores a 0.",
+          );
+          return;
+        }
+        finalAmount = Number(overrideAmount.toFixed(2));
+        finalQty = Number(qty.toFixed(8));
+        finalPrice = Number((overrideAmount / qty).toFixed(8));
+      } else {
+        if (isNaN(qty) || qty <= 0 || isNaN(price) || price <= 0) {
+          alert("Por favor ingresa una cantidad y precio válidos mayores a 0.");
+          return;
+        }
+        finalAmount = Number((qty * price).toFixed(2));
+        finalQty = Number(qty.toFixed(8));
+        finalPrice = Number(price.toFixed(8));
+      }
+    } else {
+      if (isNaN(overrideAmount) || overrideAmount <= 0) {
+        alert("Por favor ingresa un monto válido mayor a 0 para reservar.");
+        return;
+      }
+      finalAmount = Number(overrideAmount.toFixed(2));
     }
 
     setSubmitting(true);
@@ -257,17 +290,17 @@ export default function Portfolios() {
 
     const payload = isEditing
       ? {
-          amount: formType === "BUY" ? qty * price : overrideAmount,
-          quantity: formType === "BUY" ? qty : null,
-          price: formType === "BUY" ? price : null,
+          amount: finalAmount,
+          quantity: finalQty,
+          price: finalPrice,
         }
       : {
           type: formType,
           date: new Date().toISOString(),
-          amount: formType === "BUY" ? qty * price : overrideAmount,
+          amount: finalAmount,
           asset_id: formAssetId || null,
-          quantity: formType === "BUY" ? qty : null,
-          price: formType === "BUY" ? price : null,
+          quantity: finalQty,
+          price: finalPrice,
         };
 
     const url = isEditing
@@ -314,7 +347,10 @@ export default function Portfolios() {
     setEditingTxnId(txn.id);
     setFormAssetId(txn.asset_id || "");
     setFormType(txn.type === "DEPOSIT" ? "DEPOSIT" : "BUY");
-    setFormQuantity(txn.quantity ? Number(txn.quantity).toString() : "");
+    setBuyInputMode(
+      isCryptoSymbol(txn.asset_symbol) ? "AMOUNT_QTY" : "QTY_PRICE",
+    );
+    setFormQuantity(txn.quantity ? formatQuantity(Number(txn.quantity)) : "");
     setFormPrice(txn.price ? Number(txn.price).toString() : "");
     setFormAmount(txn.amount ? Number(txn.amount).toString() : "");
     setShowAddModal(true);
@@ -754,55 +790,153 @@ export default function Portfolios() {
 
               {formType === "BUY" ? (
                 <>
-                  <div>
-                    <label className="block text-xs uppercase tracking-wider text-gray-400 font-medium mb-2">
-                      Cantidad (Nóminas)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.00001"
-                      min="0.00001"
-                      className="w-full bg-black border border-gray-700 text-white rounded-lg p-3 text-sm focus:outline-none focus:border-white transition-colors"
-                      placeholder="Ej: 10"
-                      value={formQuantity}
-                      onChange={(e) => setFormQuantity(e.target.value)}
-                      required
-                    />
+                  <div className="flex items-center justify-between bg-gray-950 border border-gray-800 rounded-lg p-1 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setBuyInputMode("AMOUNT_QTY")}
+                      className={`flex-1 py-1.5 rounded-md font-bold transition-colors ${
+                        buyInputMode === "AMOUNT_QTY"
+                          ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                          : "text-gray-400 hover:text-white"
+                      }`}
+                    >
+                      Gasto + Posesión (Cripto)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBuyInputMode("QTY_PRICE")}
+                      className={`flex-1 py-1.5 rounded-md font-bold transition-colors ${
+                        buyInputMode === "QTY_PRICE"
+                          ? "bg-white/10 text-white border border-gray-700"
+                          : "text-gray-400 hover:text-white"
+                      }`}
+                    >
+                      Cantidad × Precio
+                    </button>
                   </div>
 
-                  <div>
-                    <label className="block text-xs uppercase tracking-wider text-gray-400 font-medium mb-2">
-                      Precio de Compra por Nómina
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0.01"
-                      className="w-full bg-black border border-gray-700 text-white rounded-lg p-3 text-sm focus:outline-none focus:border-white transition-colors"
-                      placeholder="Ej: 450.50"
-                      value={formPrice}
-                      onChange={(e) => {
-                        setFormPrice(e.target.value);
-                        const p = parseFloat(e.target.value);
-                        const a = parseFloat(formAmount);
-                        if (!isNaN(p) && p > 0 && !isNaN(a) && a > 0) {
-                          setFormQuantity((a / p).toFixed(6));
-                        }
-                      }}
-                      required
-                    />
-                  </div>
+                  {buyInputMode === "AMOUNT_QTY" ? (
+                    <>
+                      <div>
+                        <label className="block text-xs uppercase tracking-wider text-gray-400 font-medium mb-2">
+                          Lo que gastaste ($)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          className="w-full bg-black border border-gray-700 text-white rounded-lg p-3 text-sm focus:outline-none focus:border-emerald-500 transition-colors"
+                          placeholder="Ej: 45000"
+                          value={formAmount}
+                          onChange={(e) =>
+                            setFormAmount(sanitizeDecimalInput(e.target.value))
+                          }
+                          required
+                        />
+                      </div>
 
-                  <div className="bg-gray-900/50 p-4 rounded-lg flex justify-between items-center mt-4">
-                    <span className="text-sm text-gray-400">
-                      Total a invertir
-                    </span>
-                    <span className="text-lg font-bold text-white">
-                      {formatCurrency(
-                        parseFloat(formQuantity || "0") * parseFloat(formPrice || "0") || parseFloat(formAmount || "0"),
-                      )}
-                    </span>
-                  </div>
+                      <div>
+                        <label className="block text-xs uppercase tracking-wider text-gray-400 font-medium mb-2">
+                          Cantidad de posesión (ej: 0,00049768)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          className="w-full bg-black border border-gray-700 text-white rounded-lg p-3 text-sm focus:outline-none focus:border-emerald-500 transition-colors"
+                          placeholder="Ej: 0.00049768"
+                          value={formQuantity}
+                          onChange={(e) =>
+                            setFormQuantity(sanitizeDecimalInput(e.target.value))
+                          }
+                          required
+                        />
+                      </div>
+
+                      <div className="bg-gray-900/50 p-4 rounded-lg space-y-2 mt-4">
+                        <div className="flex justify-between items-center">
+                          <span className="text-sm text-gray-400">
+                            Total gastado
+                          </span>
+                          <span className="text-lg font-bold text-white">
+                            {formatCurrency(
+                              parseDecimalInput(formAmount || "0") || 0,
+                            )}
+                          </span>
+                        </div>
+                        <div className="flex justify-between items-center text-xs">
+                          <span className="text-gray-500">
+                            Precio unitario implícito
+                          </span>
+                          <span className="text-gray-300 font-medium">
+                            {(() => {
+                              const a = parseDecimalInput(formAmount || "0");
+                              const q = parseDecimalInput(formQuantity || "0");
+                              return a > 0 && q > 0
+                                ? formatCurrency(a / q)
+                                : "-";
+                            })()}
+                          </span>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block text-xs uppercase tracking-wider text-gray-400 font-medium mb-2">
+                          Cantidad (Nóminas)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          className="w-full bg-black border border-gray-700 text-white rounded-lg p-3 text-sm focus:outline-none focus:border-white transition-colors"
+                          placeholder="Ej: 10 o 0.00049768"
+                          value={formQuantity}
+                          onChange={(e) =>
+                            setFormQuantity(sanitizeDecimalInput(e.target.value))
+                          }
+                          required
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-xs uppercase tracking-wider text-gray-400 font-medium mb-2">
+                          Precio de Compra por Nómina
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          className="w-full bg-black border border-gray-700 text-white rounded-lg p-3 text-sm focus:outline-none focus:border-white transition-colors"
+                          placeholder="Ej: 450.50"
+                          value={formPrice}
+                          onChange={(e) => {
+                            const sanitized = sanitizeDecimalInput(
+                              e.target.value,
+                            );
+                            setFormPrice(sanitized);
+                            const p = parseDecimalInput(sanitized);
+                            const a = parseDecimalInput(formAmount);
+                            if (!isNaN(p) && p > 0 && !isNaN(a) && a > 0) {
+                              setFormQuantity(formatQuantity(a / p));
+                            }
+                          }}
+                          required
+                        />
+                      </div>
+
+                      <div className="bg-gray-900/50 p-4 rounded-lg flex justify-between items-center mt-4">
+                        <span className="text-sm text-gray-400">
+                          Total a invertir
+                        </span>
+                        <span className="text-lg font-bold text-white">
+                          {formatCurrency(
+                            (parseDecimalInput(formQuantity || "0") || 0) *
+                              (parseDecimalInput(formPrice || "0") || 0) ||
+                              parseDecimalInput(formAmount || "0") ||
+                              0,
+                          )}
+                        </span>
+                      </div>
+                    </>
+                  )}
                 </>
               ) : (
                 <div>
@@ -999,10 +1133,10 @@ export default function Portfolios() {
                     {isComprado ? (
                       <>
                         <p className="text-2xl font-black text-white">
-                          {Number(asset.quantity)}
+                          {formatQuantity(Number(asset.quantity))}
                         </p>
                         <p className="text-[10px] uppercase tracking-wider text-gray-500 mt-1">
-                          Nóminas
+                          {isCryptoSymbol(asset.symbol) ? asset.symbol : "Nóminas"}
                         </p>
                       </>
                     ) : (
@@ -1068,6 +1202,11 @@ export default function Portfolios() {
                             setEditingTxnId(null);
                             setFormAssetId(asset.asset_id);
                             setFormType("BUY");
+                            setBuyInputMode(
+                              isCryptoSymbol(asset.symbol)
+                                ? "AMOUNT_QTY"
+                                : "QTY_PRICE",
+                            );
                             setFormAmount(liquidez.toString());
                             setFormQuantity("");
                             setFormPrice("");
@@ -1179,7 +1318,7 @@ export default function Portfolios() {
                       </div>
                     </td>
                     <td className="p-4 text-sm font-medium text-white text-right">
-                      {txn.quantity ? Number(txn.quantity) : "-"}
+                      {txn.quantity ? formatQuantity(Number(txn.quantity)) : "-"}
                     </td>
                     <td className="p-4 text-sm text-gray-300 text-right">
                       {txn.price ? formatCurrency(txn.price) : "-"}
